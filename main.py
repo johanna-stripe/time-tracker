@@ -4,7 +4,8 @@ import time
 from tracker import (save_entries, load_entries, compute_totals, filter_by_dates,
                      load_tasks, save_tasks, compute_task_totals, format_duration, LONG_DURATION,
                      parse_duration, load_projects, save_projects, rename_project, rename_task,
-                     load_task_dates, save_task_dates, format_days)
+                     load_task_dates, save_task_dates, format_days,
+                     list_users, valid_user_name, set_user, last_user)
 
 # ======================= FUNCTIONS =======================
 def ask_date(question):
@@ -164,6 +165,26 @@ def project_total():
         if e["project"] == project_name:
             total += e["hours"]
     return total
+
+# ======================= PROFIL =======================
+def ask_user():
+    """Choix du profil au lancement : un nom existant, ou un nouveau nom pour créer un profil."""
+    users = list_users()
+    default = last_user()
+    if users:
+        print("Profiles: " + ", ".join(users))
+    while True:
+        prompt = f"profile ? (empty = {default}) " if default else "profile ? (new name to create one) "
+        name = input(prompt).strip() or default
+        for user in users:                         # même nom sans tenir compte des majuscules
+            if user.lower() == name.lower():
+                return user
+        if valid_user_name(name):
+            print(f"Profile {name} created")
+            return name
+        print("Use letters, numbers, spaces, - _ . only")
+
+set_user(ask_user())             # toutes les données sont lues / écrites dans data/<profil>/
 
 # ======================= LECTURE DU FICHIER =======================
 entries = load_entries()

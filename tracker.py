@@ -1,14 +1,132 @@
 import json
 import os
+import shutil
+import time
+
+# ======================= UTILISATEURS =======================
+# Chaque utilisateur a son propre dossier : data/<nom>/entries.json, projects.json, tasks.json…
+# Les chemins partent du dossier du code (et pas du dossier d'où on lance l'application).
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_ROOT = os.path.join(BASE_DIR, "data")
+DATA_FILES = ["entries.json", "projects.json", "tasks.json", "task_dates.json", "settings.json"]
+data_dir = DATA_ROOT                  # dossier de l'utilisateur en cours (voir set_user)
+
+
+def write_safely(path, text):
+    """Écriture sûre : on écrit d'abord dans un fichier à côté (.tmp), puis on remplace l'ancien d'un
+    seul coup (os.replace). Le vrai fichier est donc toujours complet (l'ancienne ou la nouvelle version),
+    même si le PC s'éteint pendant l'écriture."""
+    temp = path + ".tmp"
+    with open(temp, "w", encoding="utf-8") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())          # force l'écriture sur le disque avant de remplacer
+    for attempt in range(5):          # Windows : le fichier peut être bloqué un instant (antivirus, OneDrive…)
+        try:
+            os.replace(temp, path)    # remplacement en une seule opération
+            return
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(0.1)
+
+
+def save_json(filename, data):
+    """Enregistre `data` dans un fichier JSON du profil en cours, avec l'écriture sûre."""
+    write_safely(data_path(filename), json.dumps(data))
+
+
+def data_path(filename):
+    """Chemin complet d'un fichier de données de l'utilisateur en cours."""
+    return os.path.join(data_dir, filename)
+
+
+def list_users():
+    """Noms des utilisateurs existants (un dossier par utilisateur dans data/), par ordre alphabétique."""
+    if not os.path.isdir(DATA_ROOT):
+        return []
+    return sorted((name for name in os.listdir(DATA_ROOT) if os.path.isdir(os.path.join(DATA_ROOT, name))),
+                  key=str.lower)
+
+
+def valid_user_name(name):
+    """Un nom d'utilisateur sert de nom de dossier : lettres, chiffres, espace, - _ . seulement."""
+    name = name.strip()
+    return bool(name) and all(ch.isalnum() or ch in " -_." for ch in name) and not name.startswith(".")
+
+
+def set_user(name):
+    """Choisit l'utilisateur en cours : toutes les lectures / écritures se font ensuite dans son dossier.
+    Le tout premier utilisateur créé récupère les anciennes données (fichiers à côté du code), s'il y en a."""
+    global data_dir
+    first_user = not list_users()
+    data_dir = os.path.join(DATA_ROOT, name)
+    if not os.path.isdir(data_dir):
+        os.makedirs(data_dir)
+        if first_user:
+            for filename in DATA_FILES:          # copie (les originaux restent en place, par sécurité)
+                old = os.path.join(BASE_DIR, filename)
+                if os.path.exists(old):
+                    shutil.copy(old, data_path(filename))
+    save_last_user(name)                         # rouvert au prochain lancement
+
+
+def rename_user(old, new):
+    """Renomme un profil : son dossier data/<old> devient data/<new>. Si c'est le profil en cours,
+    les lectures / écritures suivent."""
+    global data_dir
+    os.rename(os.path.join(DATA_ROOT, old), os.path.join(DATA_ROOT, new))
+    if data_dir == os.path.join(DATA_ROOT, old):
+        data_dir = os.path.join(DATA_ROOT, new)
+    if last_user_file() == old:
+        save_last_user(new)
+
+
+def delete_user(name):
+    """Supprime un profil et toutes ses données (son dossier data/<name>). Irréversible."""
+    shutil.rmtree(os.path.join(DATA_ROOT, name))      # ≈ rm -r
+
+
+def last_user_file():
+    path = os.path.join(DATA_ROOT, "last_user.txt")
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            return f.read().strip()
+    return ""
+
+
+def save_last_user(name):
+    write_safely(os.path.join(DATA_ROOT, "last_user.txt"), name)
+
+
+def last_user():
+    """Le dernier utilisateur choisi, ou "" ."""
+    path = os.path.join(DATA_ROOT, "last_user.txt")
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            name = f.read().strip()
+        if name in list_users():
+            return name
+    return ""
+
+
+def user_theme(name):
+    """Thème enregistré par un utilisateur (pour colorer la fenêtre de choix avant de charger ses données)."""
+    path = os.path.join(DATA_ROOT, name, "settings.json")
+    if os.path.exists(path):
+        with open(path) as f:
+            return json.load(f).get("theme", "light")
+    return "light"
+
+# ======================= DONNÉES =======================
 
 def save_entries(entry_list):
-    with open("entries.json", "w") as f:
-        json.dump(entry_list, f)
+    save_json("entries.json", entry_list)
 
 
 def load_entries():
-    if os.path.exists("entries.json"):
-        with open("entries.json") as f:
+    if os.path.exists(data_path("entries.json")):
+        with open(data_path("entries.json")) as f:
             return json.load(f)
     return []
 
@@ -32,28 +150,26 @@ def filter_by_dates(entry_list, start, end):
 
 def load_settings():
     """Préférences de l'application (ex. le thème), dans un fichier séparé des saisies."""
-    if os.path.exists("settings.json"):
-        with open("settings.json") as f:
+    if os.path.exists(data_path("settings.json")):
+        with open(data_path("settings.json")) as f:
             return json.load(f)
     return {}
 
 
 def save_settings(settings):
-    with open("settings.json", "w") as f:
-        json.dump(settings, f)
+    save_json("settings.json", settings)
 
 
 def load_projects():
     """Projets créés avec « New project » (ils existent même sans aucune saisie d'heures)."""
-    if os.path.exists("projects.json"):
-        with open("projects.json") as f:
+    if os.path.exists(data_path("projects.json")):
+        with open(data_path("projects.json")) as f:
             return json.load(f)
     return []
 
 
 def save_projects(project_list):
-    with open("projects.json", "w") as f:
-        json.dump(project_list, f)
+    save_json("projects.json", project_list)
 
 
 def parse_duration(text):
@@ -91,15 +207,14 @@ def remove_project(entry_list, name):
 
 def load_tasks():
     """Tâches de chaque projet : {"projet": ["tâche 1", "tâche 2"]} (elles existent même sans saisie)."""
-    if os.path.exists("tasks.json"):
-        with open("tasks.json") as f:
+    if os.path.exists(data_path("tasks.json")):
+        with open(data_path("tasks.json")) as f:
             return json.load(f)
     return {}
 
 
 def save_tasks(task_dict):
-    with open("tasks.json", "w") as f:
-        json.dump(task_dict, f)
+    save_json("tasks.json", task_dict)
 
 
 def compute_task_totals(entry_list, project):
@@ -155,15 +270,14 @@ def rename_task(entry_list, project, old, new):
 
 def load_task_dates():
     """Date de création de chaque tâche : {"projet": {"tâche": "YYYY-MM-DD"}}."""
-    if os.path.exists("task_dates.json"):
-        with open("task_dates.json") as f:
+    if os.path.exists(data_path("task_dates.json")):
+        with open(data_path("task_dates.json")) as f:
             return json.load(f)
     return {}
 
 
 def save_task_dates(dates):
-    with open("task_dates.json", "w") as f:
-        json.dump(dates, f)
+    save_json("task_dates.json", dates)
 
 
 
