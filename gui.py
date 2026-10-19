@@ -5,9 +5,11 @@ from datetime import date, timedelta
 from tracker import (load_entries, save_entries, compute_totals, filter_by_dates, remove_project,
                      load_settings, save_settings, load_projects, save_projects, parse_duration,
                      format_duration, LONG_DURATION, load_tasks, save_tasks, compute_task_totals, remove_task,
-                     rename_project, rename_task, load_task_dates, save_task_dates, format_days)
+                     rename_project, rename_task, load_task_dates, save_task_dates, format_days,
+                     list_users, valid_user_name, set_user, last_user, rename_user, delete_user)
 import ctypes
 import time
+import getpass
 
 # ======================= THEMES =======================
 # Deux palettes de couleurs (≈ deux jeux de variables CSS : :root et [data-theme="dark"])
@@ -74,25 +76,47 @@ NO_TASK = "— No task —"      # premier choix de la liste des tâches : temps
 ALL_TASKS = "All tasks"           # premier choix du filtre de l'historique : pas de filtre
 NO_TASK_LABEL = "(no task)"       # dans le filtre de l'historique : le temps saisi sans tâche
 
-entries = load_entries()     # les saisies du fichier
-if entries:
-    project_name = entries[-1]["project"]        # le projet de la dernière saisie
-    task_name = entries[-1].get("task", "")      # et sa tâche ("" = aucune)
-else:
-    project_name = ""                        # fichier vide : aucun projet
-    task_name = ""
+# ======================= PROFIL =======================
+def default_profile_name():
+    """Nom du tout premier profil : le nom d'utilisateur Windows (ex. « JohannaSTRIPE »)."""
+    name = "".join(ch for ch in getpass.getuser() if ch.isalnum() or ch in " -_.").strip(" .")
+    return name or "me"
 
-projects = load_projects()   # projets créés à la main (même sans heures)
-tasks = load_tasks()         # tâches de chaque projet : {"projet": ["tâche", ...]}
-task_dates = load_task_dates()   # date de création de chaque tâche : {"projet": {"tâche": "YYYY-MM-DD"}}
+# Au lancement : le dernier profil utilisé (le tout premier est créé automatiquement, et récupère
+# les anciennes données). Pour changer de profil : le bouton « ⇄ » en haut.
+users_at_start = list_users()
+current_user = last_user() or (users_at_start[0] if users_at_start else default_profile_name())
+set_user(current_user)          # toutes les données sont lues / écrites dans data/<profil>/
+
+def load_profile_data():
+    """Charge les données du profil en cours (au lancement, et quand on change de profil)."""
+    global entries, project_name, task_name, projects, tasks, task_dates, settings, theme_name
+    entries = load_entries()     # les saisies du fichier
+    if entries:
+        project_name = entries[-1]["project"]        # le projet de la dernière saisie
+        task_name = entries[-1].get("task", "")      # et sa tâche ("" = aucune)
+    else:
+        project_name = ""                        # fichier vide : aucun projet
+        task_name = ""
+    projects = load_projects()   # projets créés à la main (même sans heures)
+    tasks = load_tasks()         # tâches de chaque projet : {"projet": ["tâche", ...]}
+    task_dates = load_task_dates()   # date de création de chaque tâche : {"projet": {"tâche": "YYYY-MM-DD"}}
+    settings = load_settings()
+    theme_name = settings.get("theme", "light")   # .get(clé, défaut) : "light" si aucun thème enregistré
+    # On rouvre le projet et la tâche sur lesquels on était (s'ils existent encore)
+    known_projects = {e["project"] for e in entries} | set(projects)
+    if settings.get("last_project") in known_projects:
+        project_name = settings["last_project"]
+        known_tasks = set(tasks.get(project_name, [])) | {e.get("task", "") for e in entries
+                                                          if e["project"] == project_name}
+        task_name = settings.get("last_task", "") if settings.get("last_task", "") in known_tasks else ""
+
+load_profile_data()
 task_sort = {"column": "last", "reverse": True}      # tri du tableau des tâches : dernière mise à jour d'abord
 history_sort = {"column": "day", "reverse": True}    # tri de l'historique : saisie la plus récente d'abord
 project_sort = {"column": "last", "reverse": True}   # tri de « All projects » : dernière activité d'abord
 recap_expanded = set()           # projets dépliés dans le récap (par défaut : tâches repliées)
 recap_toggles = {}               # tag cliquable → nom du projet (rempli par show_recap)
-
-settings = load_settings()
-theme_name = settings.get("theme", "light")   # .get(clé, défaut) : "light" si aucun thème enregistré
 
 start_time = None
 
@@ -166,7 +190,15 @@ def refresh_pencils():
         else:
             pencil.pack_forget()
 
+def remember_selection():
+    """Retient le projet et la tâche en cours dans les réglages du profil (rouverts au prochain lancement)."""
+    if settings.get("last_project") != project_name or settings.get("last_task") != task_name:
+        settings["last_project"] = project_name
+        settings["last_task"] = task_name
+        save_settings(settings)
+
 def update_label():
+    remember_selection()
     total = round(project_total(), 2)
     name_label.config(text=project_name or "No project")
     style.configure("ProjectName.TLabel", foreground=THEMES[theme_name][project_color(project_name)])
@@ -634,6 +666,175 @@ def toggle_timer():
         # timer oublié ? « Discard » (ou Échap) n'enregistre rien
         if confirm_long_duration(hours, "Did you forget to stop the timer?", cancel_text="Discard"):
             add_count(hours, at=started_at)
+
+def show_profiles():
+    """Fenêtre « Who's tracking? », par-dessus l'application : choisir un profil ou en créer un.
+    Renvoie le nom choisi, ou None si on ferme / annule (on garde alors le profil en cours)."""
+    c = THEMES[theme_name]
+    users = []                            # rempli par fill() ci-dessous
+    dialog = tk.Toplevel(window)
+    dialog.withdraw()                     # cachée pendant la construction
+    dialog.title("Profiles")
+    dialog.configure(bg=c["card"])
+    dialog.resizable(False, False)
+    dialog.transient(window)              # reste au-dessus de la fenêtre principale
+    result = {"value": None}
+
+    frame = ttk.Frame(dialog, style="Card.TFrame", padding=(24, 20))
+    frame.pack(fill="both", expand=True)
+    ttk.Label(frame, text="Who's tracking?", style="DialogTitle.TLabel").pack(anchor="w")
+    ttk.Label(frame, text="Choose your profile, or create a new one.", style="Muted.TLabel").pack(anchor="w", pady=(4, 12))
+
+    # Liste des profils (≈ <select size="…">) ; le profil en cours est présélectionné
+    profiles = tk.Listbox(frame, height=min(max(len(list_users()), 3), 8), activestyle="none", exportselection=False,
+                          bg=c["card2"], fg=c["text"], selectbackground=c["accent"], selectforeground=c["on_accent"],
+                          relief="flat", highlightthickness=0, font=(FONT, 11), width=30)
+    def fill(select):
+        """(Re)remplit la liste des profils et sélectionne `select`."""
+        users[:] = list_users()                    # [:] : on remplace le contenu de la même liste
+        profiles.delete(0, "end")
+        for user in users:
+            profiles.insert("end", "  " + user + ("   (current)" if user == current_user else ""))
+        if select in users:
+            profiles.selection_set(users.index(select))
+            profiles.see(users.index(select))
+    fill(current_user)
+    profiles.pack(fill="x")
+
+    def selected_profile():
+        chosen = profiles.curselection()
+        return users[chosen[0]] if chosen else None
+
+    def rename_selected():
+        old = selected_profile()
+        if old is None:
+            return
+        message = f"New name for the profile {old}:"
+        while True:                                # on redemande tant que le nom n'est pas valide
+            new = ask_text("Rename profile", message, initial=old, ok_text="Rename")
+            dialog.grab_set()                      # la fenêtre des profils redevient modale
+            if new is None or new.strip() == old:  # Annuler, ou nom inchangé
+                return
+            new = new.strip()                      # (les majuscules sont gardées, contrairement aux projets)
+            if not valid_user_name(new):
+                message = f"Use letters, numbers, spaces, - _ . only.\nNew name for the profile {old}:"
+            elif new.lower() in (u.lower() for u in users if u != old):
+                message = f"A profile named {new} already exists.\nNew name for the profile {old}:"
+            else:
+                break
+        rename_profile(old, new)
+        error.config(text="")
+        fill(new)
+
+    def delete_selected():
+        name = selected_profile()
+        if name is None:
+            return
+        if name == current_user:
+            error.config(text="This profile is open: switch to another one first.")
+            return
+        answer = ask_confirm("Delete profile", f"Delete the profile {name} and ALL its data "
+                                               "(projects, tasks, entries)?\nThis cannot be undone.")
+        dialog.grab_set()
+        if not answer:
+            return
+        delete_user(name)
+        error.config(text="")
+        fill(current_user)
+
+    manage = ttk.Frame(frame, style="Card.TFrame")       # sous la liste : renommer / supprimer
+    manage.pack(fill="x", pady=(6, 0))
+    ttk.Button(manage, text="Delete", width=0, style="Small.GhostDanger.TButton",
+               command=delete_selected).pack(side="right")
+    ttk.Button(manage, text="Rename", width=0, style="Small.Secondary.TButton",
+               command=rename_selected).pack(side="right", padx=(0, 6))
+
+    # Nouveau profil
+    ttk.Label(frame, text="New profile", style="Muted.TLabel").pack(anchor="w", pady=(14, 2))
+    row = ttk.Frame(frame, style="Card.TFrame")
+    row.pack(fill="x")
+    new_name = ttk.Entry(row)
+    new_name.pack(side="left", fill="x", expand=True)
+    error = ttk.Label(frame, text="", style="PreviewError.TLabel")
+    error.pack(anchor="w", pady=(4, 0))
+
+    def open_selected(event=None):
+        chosen = profiles.curselection()           # ≈ select.selectedIndex en JS
+        if chosen:
+            result["value"] = users[chosen[0]]
+            dialog.destroy()
+
+    def create(event=None):
+        name = new_name.get().strip()
+        if not valid_user_name(name):
+            error.config(text="Use letters, numbers, spaces, - _ . only.")
+        elif name.lower() in (u.lower() for u in users):
+            error.config(text=f"A profile named {name} already exists.")
+        else:
+            result["value"] = name
+            dialog.destroy()
+
+    def cancel(event=None):
+        dialog.destroy()
+
+    ttk.Button(row, text="+  Create", style="Secondary.TButton", command=create).pack(side="left", padx=(8, 0))
+    buttons = ttk.Frame(frame, style="Card.TFrame")
+    buttons.pack(fill="x", pady=(16, 0))
+    ttk.Button(buttons, text="Open", style="Primary.TButton", command=open_selected).pack(side="right")
+    ttk.Button(buttons, text="Cancel", style="Secondary.TButton", command=cancel).pack(side="right", padx=(0, 8))
+    profiles.bind("<Double-1>", open_selected)     # double-clic sur un profil = l'ouvrir
+    profiles.bind("<Return>", open_selected)
+    new_name.bind("<Return>", create)
+    dialog.bind("<Escape>", cancel)                 # Échap = garder le profil en cours
+    dialog.protocol("WM_DELETE_WINDOW", cancel)     # la croix ne ferme que cette fenêtre
+
+    # Centrée sur la fenêtre principale
+    dialog.update_idletasks()
+    x = window.winfo_rootx() + (window.winfo_width() - dialog.winfo_reqwidth()) // 2
+    y = window.winfo_rooty() + (window.winfo_height() - dialog.winfo_reqheight()) // 3
+    dialog.geometry(f"+{x}+{y}")
+    dialog.deiconify()
+    set_dark_title_bar(theme_name == "dark", dialog)
+    dialog.grab_set()                     # « modale » : on ne peut plus cliquer sur la fenêtre principale
+    profiles.focus_set()
+    window.wait_window(dialog)            # on attend la fermeture (≈ await en JS)
+    return result["value"]
+
+def rename_profile(old, new):
+    """Renomme un profil (son dossier). Si c'est le profil ouvert : titre et bouton suivent."""
+    global current_user
+    rename_user(old, new)
+    if old == current_user:
+        current_user = new
+        window.title(f"Time Tracker — {current_user}")
+        user_button.config(text=f"⇄  {current_user}")
+
+def open_profiles():
+    """Bouton « ⇄ profil » (et lancement) : fenêtre des profils, puis changement si on en choisit un autre."""
+    chosen = show_profiles()
+    if chosen and chosen != current_user:
+        switch_profile(chosen)
+
+def switch_profile(name):
+    """Change de profil sans relancer : on enregistre le timer, puis on recharge toutes les données."""
+    global current_user
+    if start_time is not None:
+        toggle_timer()                      # le temps du timer est enregistré pour le profil actuel
+    set_user(name)
+    current_user = name
+    load_profile_data()
+    # On repart d'un affichage neutre : filtres vidés, récap replié, sections comme ce profil les a laissées
+    recap_expanded.clear()
+    history_filter.set(ALL_TASKS)
+    for entry in (task_filter, project_filter):
+        entry.delete(0, "end")
+        entry.event_generate("<FocusOut>")   # le placeholder revient
+    for title, show in section_shows:
+        show(title not in settings.get("collapsed", []))
+    window.title(f"Time Tracker — {current_user}")
+    user_button.config(text=f"⇄  {current_user}")
+    apply_theme()                            # le thème de ce profil
+    update_label()
 
 def on_close():
     if start_time is not None:     # le timer tourne ?
@@ -1222,6 +1423,7 @@ def color_buttons(c):
     style.configure("Chip.TButton", padding=(10, 4), font=(FONT, 9))   # petites options : plus petites que les boutons
     # « Small.GhostDanger » hérite de « GhostDanger » (couleurs, coins arrondis), en plus compact
     style.configure("Small.GhostDanger.TButton", padding=(8, 2), font=(FONT, 9))
+    style.configure("Small.Secondary.TButton", padding=(8, 2), font=(FONT, 9))
     style.configure("ChipSelected.TButton", padding=(10, 4), font=(FONT, 9))
     for name in ALL_COLORS:                  # « Small.HoverPink » … : un Hover de la taille d'une chip (h / min)
         style.configure(f"Small.Hover{name.title()}.TButton", padding=(10, 4), font=(FONT, 9))
@@ -1437,13 +1639,14 @@ def section(parent, title):
     for widget in [header] + header.winfo_children():
         widget.bind("<Button-1>", toggle)          # clic sur le titre ou la flèche
     show(title not in settings.get("collapsed", []))
+    section_shows.append((title, show))
     return card
 # ======================= END FUNCTIONS =======================
 
 
 window = tk.Tk() #on se place dans window
 window.withdraw()                # on cache la fenêtre pendant sa construction (évite un flash sans couleurs)
-window.title("Time Tracker")
+window.title(f"Time Tracker — {current_user}")   # le profil en cours dans la barre de titre
 window.resizable(False, False)   # taille fixe, calculée selon le contenu (elle s'adapte quand on replie)
 
 # ttk.Style ≈ une feuille CSS : on définit des "classes" de style (ex. "Card.TFrame"),
@@ -1455,6 +1658,7 @@ rounded_images = {}              # on garde les images ici, sinon Python les sup
 create_rounded_buttons()
 section_stripes = []             # (bande, titre) de chaque section : voir refresh_card_colors()
 section_titles = []              # ((flèche, titre), titre) de chaque section : idem
+section_shows = []               # (titre, fonction show) de chaque section : pour changer de profil
 
 # ======================= INTERFACE =======================
 # Un Frame est une boîte qui regroupe des éléments (≈ <div>). padding = marge intérieure.
@@ -1469,6 +1673,8 @@ for name in ("violet", "pink", "teal"):                  # petit logo : trois pa
 ttk.Label(header, text="Time Tracker", style="Title.TLabel").pack(side="left", padx=(8, 0))
 theme_button = ttk.Button(header, command=toggle_theme, style="Toggle.TButton")
 theme_button.pack(side="right")
+user_button = ttk.Button(header, text=f"⇄  {current_user}", command=lambda: open_profiles(), style="Toggle.TButton")
+user_button.pack(side="right", padx=(0, 4))    # le profil en cours ; clic = changer de profil
 
 # ----- Deux colonnes (≈ display: flex avec 2 enfants) -----
 columns = ttk.Frame(main)
