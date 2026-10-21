@@ -839,6 +839,8 @@ def switch_profile(name):
 def on_close():
     if start_time is not None:     # le timer tourne ?
         toggle_timer()                     # → on l'arrête (et donc on enregistre le temps)
+    settings["window_size"] = f"{window.winfo_width()}x{window.winfo_height()}"   # rouverte à la même taille
+    save_settings(settings)
     window.destroy()                # on ferme vraiment la fenêtre
 
 # ----- Récap -----
@@ -1598,8 +1600,9 @@ def calendar_colors(c):
         "selectbackground": c["accent"], "selectforeground": c["on_accent"],
     }
 
-def section(parent, title):
-    """Crée un titre de section cliquable (pour replier / déplier) + une carte, et renvoie la carte."""
+def section(parent, title, grow=False):
+    """Crée un titre de section cliquable (pour replier / déplier) + une carte, et renvoie la carte.
+    grow=True : la carte prend la hauteur libre quand on agrandit la fenêtre."""
     header = ttk.Frame(parent, cursor="hand2")            # cursor="hand2" : la main, comme sur un lien
     header.pack(fill="x", pady=(12, 4))
     arrow = ttk.Label(header, style="Section.TLabel", width=2, cursor="hand2")
@@ -1620,11 +1623,12 @@ def section(parent, title):
     # (≈ une closure en JS)
     def show(visible):
         if visible:
-            outer.pack(fill="x", after=header)    # after=header : juste sous son titre
+            outer.pack(fill="both" if grow else "x", expand=grow, after=header)   # after=header : juste sous son titre
             arrow.config(text="▾")
         else:
             outer.pack_forget()                    # retire la carte de l'affichage, sans la détruire
             arrow.config(text="▸")
+        update_min_size()
 
     def toggle(event):
         collapsed = settings.setdefault("collapsed", [])   # liste des sections repliées (créée si absente)
@@ -1641,13 +1645,18 @@ def section(parent, title):
     show(title not in settings.get("collapsed", []))
     section_shows.append((title, show))
     return card
+
+def update_min_size():
+    """Taille minimale de la fenêtre = celle de son contenu (on peut agrandir, pas rogner)."""
+    window.update_idletasks()
+    window.minsize(window.winfo_reqwidth(), window.winfo_reqheight())
 # ======================= END FUNCTIONS =======================
 
 
 window = tk.Tk() #on se place dans window
 window.withdraw()                # on cache la fenêtre pendant sa construction (évite un flash sans couleurs)
 window.title(f"Time Tracker — {current_user}")   # le profil en cours dans la barre de titre
-window.resizable(False, False)   # taille fixe, calculée selon le contenu (elle s'adapte quand on replie)
+window.resizable(True, True)     # redimensionnable ; taille minimale = le contenu (voir update_min_size)
 
 # ttk.Style ≈ une feuille CSS : on définit des "classes" de style (ex. "Card.TFrame"),
 # puis on les applique aux éléments avec style="...". Les couleurs sont remplies par apply_theme().
@@ -1680,9 +1689,9 @@ user_button.pack(side="right", padx=(0, 4))    # le profil en cours ; clic = cha
 columns = ttk.Frame(main)
 columns.pack(fill="both", expand=True)
 left = ttk.Frame(columns)
-left.pack(side="left", fill="y", anchor="n")
+left.pack(side="left", fill="both", expand=True, anchor="n")
 right = ttk.Frame(columns)
-right.pack(side="left", fill="y", anchor="n", padx=(20, 0))
+right.pack(side="left", fill="both", expand=True, anchor="n", padx=(20, 0))
 
 # ===== Colonne de gauche =====
 
@@ -1717,7 +1726,7 @@ delete_button = ttk.Button(project_row, text="Delete project", command=delete_pr
 delete_button.pack(side="right")      # collé à droite
 
 # ----- Section Task (plusieurs tâches par projet) -----
-task_box = section(left, "Task")
+task_box = section(left, "Task", grow=True)
 
 task_name_row = ttk.Frame(task_box, style="Card.TFrame")
 task_name_row.pack(fill="x")
@@ -1754,20 +1763,20 @@ delete_all_tasks_button = ttk.Button(task_row, text="Delete all", width=0, comma
 delete_all_tasks_button.pack(side="right", before=task_filter)   # before : placé avant le champ (qui s'étire)
 
 tasks_list = ttk.Frame(task_box, style="Card.TFrame")
-tasks_list.pack(fill="x", pady=(8, 0))
+tasks_list.pack(fill="both", expand=True, pady=(8, 0))
 tasks_tree = ttk.Treeview(tasks_list, columns=("name", "hours", "days", "created", "last", "delete"),
                           show="headings", height=4, selectmode="browse", style="Tasks.Treeview")   # 4 lignes
 # Clic sur un titre de colonne → tri (voir sort_tasks_by)
 for col, anchor in (("name", "w"), ("hours", "e"), ("days", "e"), ("created", "e"), ("last", "e")):
     tasks_tree.heading(col, text=TASK_HEADINGS[col], anchor=anchor, command=lambda c=col: sort_tasks_by(c))
 tasks_tree.column("name", width=80, anchor="w")
-tasks_tree.column("hours", width=54, anchor="e")
-tasks_tree.column("days", width=46, anchor="e")
-tasks_tree.column("created", width=76, anchor="e")
-tasks_tree.column("last", width=90, anchor="e")
-tasks_tree.column("delete", width=26, anchor="center")       # ✕ : supprimer cette tâche
+tasks_tree.column("hours", width=54, anchor="e", stretch=False)   # stretch=False : seul le nom s'élargit
+tasks_tree.column("days", width=46, anchor="e", stretch=False)
+tasks_tree.column("created", width=76, anchor="e", stretch=False)
+tasks_tree.column("last", width=90, anchor="e", stretch=False)
+tasks_tree.column("delete", width=26, anchor="center", stretch=False)   # ✕ : supprimer cette tâche
 show_sort_arrows(tasks_tree, TASK_HEADINGS, task_sort)        # flèches visibles dès le départ
-tasks_tree.pack(side="left", fill="x", expand=True)
+tasks_tree.pack(side="left", fill="both", expand=True)
 tasks_tree.bind("<Button-1>", on_tasks_click)                       # clic sur ✕ → supprimer la tâche
 tasks_tree.bind("<Motion>", on_icon_motion)                          # main au-dessus des ✕
 tasks_tree.bind("<Double-1>", on_tasks_double_click)                 # double-clic → choisir cette tâche
@@ -1863,7 +1872,7 @@ project_filter.bind("<Escape>", lambda event: (project_filter.delete(0, "end"), 
 set_placeholder(project_filter, "Find a project")
 
 projects_list = ttk.Frame(projects_box, style="Card.TFrame")   # le tableau et sa barre de défilement
-projects_list.pack(fill="x")
+projects_list.pack(fill="both", expand=True)
 
 # Treeview = un tableau (≈ <table>) ; show="headings" : seulement les colonnes, sans arborescence
 # Deux dernières colonnes : crayon (renommer) et ✕ (supprimer) sur chaque ligne, comme dans l'historique
@@ -1874,12 +1883,12 @@ for col, anchor in (("name", "w"), ("hours", "e"), ("days", "e"), ("last", "e"))
     projects_tree.heading(col, anchor=anchor, command=lambda c=col: sort_projects_by(c))
 show_sort_arrows(projects_tree, PROJECT_HEADINGS, project_sort)
 projects_tree.column("name", width=130, anchor="w")
-projects_tree.column("hours", width=60, anchor="e")      # e = east : aligné à droite, comme des chiffres
-projects_tree.column("days", width=50, anchor="e")
-projects_tree.column("last", width=96, anchor="e")
-projects_tree.column("edit", width=27, anchor="center")
-projects_tree.column("delete", width=27, anchor="center")
-projects_tree.pack(side="left")
+projects_tree.column("hours", width=60, anchor="e", stretch=False)   # e = east : aligné à droite, comme des chiffres
+projects_tree.column("days", width=50, anchor="e", stretch=False)
+projects_tree.column("last", width=96, anchor="e", stretch=False)
+projects_tree.column("edit", width=27, anchor="center", stretch=False)
+projects_tree.column("delete", width=27, anchor="center", stretch=False)
+projects_tree.pack(side="left", fill="both", expand=True)
 projects_tree.bind("<Button-1>", on_projects_click)                       # clic sur le crayon ou ✕
 projects_tree.bind("<Motion>", on_icon_motion)                            # main au-dessus des icônes
 projects_tree.bind("<Double-1>", on_projects_double_click)                # double-clic → ouvrir ce projet
@@ -1890,7 +1899,7 @@ projects_scroll.pack(side="left", fill="y", padx=(4, 0))
 projects_tree.config(yscrollcommand=projects_scroll.set)
 
 # ----- Section History -----
-history_box = section(right, "History")
+history_box = section(right, "History", grow=True)
 
 # En haut : filtre par tâche à gauche, « Delete all » à droite (aligné sur la colonne des ✕)
 history_top = ttk.Frame(history_box, style="Card.TFrame")
@@ -1904,7 +1913,7 @@ history_filter.pack(side="left", fill="x", expand=True, padx=(0, 12))   # toute 
 history_filter.bind("<<ComboboxSelected>>", refresh_history)   # choix d'une tâche → l'historique se filtre
 
 history_list = ttk.Frame(history_box, style="Card.TFrame")    # le tableau et sa barre de défilement
-history_list.pack(fill="x")
+history_list.pack(fill="both", expand=True)
 
 # Deux dernières colonnes : crayon (modifier) et ✕ (supprimer) sur chaque ligne
 history = ttk.Treeview(history_list, columns=("day", "task", "hours", "edit", "delete"), show="headings",
@@ -1915,10 +1924,10 @@ for col, anchor in (("day", "w"), ("task", "w"), ("hours", "e")):
 show_sort_arrows(history, HISTORY_HEADINGS, history_sort)
 history.column("day", width=100, anchor="w")
 history.column("task", width=145, anchor="w")
-history.column("hours", width=75, anchor="e")
-history.column("edit", width=36, anchor="center")
-history.column("delete", width=36, anchor="center")
-history.pack(side="left")
+history.column("hours", width=75, anchor="e", stretch=False)
+history.column("edit", width=36, anchor="center", stretch=False)
+history.column("delete", width=36, anchor="center", stretch=False)
+history.pack(side="left", fill="both", expand=True)
 history.bind("<Button-1>", on_history_click)              # clic sur le crayon ou ✕
 history.bind("<Double-1>", on_history_double_click)       # double-clic sur une ligne → modifier
 history.bind("<Motion>", on_icon_motion)                  # main au-dessus des icônes
@@ -1979,7 +1988,10 @@ recap_text.pack(anchor="w", fill="x", pady=(14, 0))
 
 apply_theme()    # tous les éléments existent : on applique les couleurs du thème
 update_label()   # puis on remplit le total, l'historique et la liste des projets
-window.deiconify()                    # tout est prêt : on affiche la fenêtre
+update_min_size()
+if "window_size" in settings:
+    window.geometry(settings["window_size"])   # la taille de la dernière fois (jamais sous le minimum)
+window.deiconify()                   # tout est prêt : on affiche la fenêtre
 set_dark_title_bar(theme_name == "dark")   # (re)appliqué une fois la fenêtre visible
 
 window.protocol("WM_DELETE_WINDOW", on_close)
